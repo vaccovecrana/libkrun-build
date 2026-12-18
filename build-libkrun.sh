@@ -40,12 +40,12 @@
 #   -h, --help      Show this help.
 #
 # Output:
-#   out/lib64/                    libkrun + libkrun-init + headers + .pc
+#   out/lib/x86_64-linux-gnu/   libkrun + libkrun-init + libkrunfw + .pc
 #   out/lib/x86_64-linux-gnu/     libkrunfw
 #
 # Runtime use of the staged tree:
-#   export LD_LIBRARY_PATH="$PWD/out/lib64:$PWD/out/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH"
-#   export PKG_CONFIG_PATH="$PWD/out/lib64/pkgconfig:$PKG_CONFIG_PATH"
+#   export LD_LIBRARY_PATH="$PWD/out/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH"
+#   export PKG_CONFIG_PATH="$PWD/out/lib/x86_64-linux-gnu/pkgconfig:$PKG_CONFIG_PATH"
 #
 set -euo pipefail
 
@@ -57,7 +57,8 @@ PATCHES="$ROOT/patches"
 
 LIBKRUN_REPO="libkrun/libkrun"
 LIBKRUNFW_REPO="containers/libkrunfw"
-REF="main"
+LIBKRUN_REF="main"
+LIBKRUNFW_REF="main"
 
 ISA="v1"
 JOBS="$(nproc)"
@@ -192,19 +193,19 @@ ensure_rust() {
 # ---------------------------------------------------------------- fetch
 # Download a GitHub source archive for a branch and extract it under $SRC.
 fetch_snapshot() {
-    local repo="$1" dest="$2" name url tarball top=""
+    local repo="$1" dest="$2" ref="$3" name url tarball top=""
     name="${repo##*/}"
-    url="https://codeload.github.com/${repo}/tar.gz/refs/heads/${REF}"
+    url="https://codeload.github.com/${repo}/tar.gz/${ref}"
 
-    log "Fetching ${repo}@${REF} snapshot (no git history)"
+    log "Fetching ${repo}@${ref} snapshot (no git history)"
     mkdir -p "$SRC" "$TMP"
-    tarball="$TMP/${name}-${REF}.tar.gz"
+    tarball="$TMP/${name}-${ref}.tar.gz"
 
     rm -rf "$dest"
     curl -fL --retry 3 --retry-delay 2 -o "$tarball" "$url"
     tar -xzf "$tarball" -C "$SRC"
 
-    top="$SRC/${name}-${REF}"
+    top="$SRC/${name}-${ref}"
     [ -d "$top" ] || top="$(find "$SRC" -maxdepth 1 -mindepth 1 -type d -name "${name}-*" | head -1)"
     [ -n "$top" ] && [ -d "$top" ] || die "could not locate extracted directory for ${repo}"
     mv "$top" "$dest"
@@ -212,9 +213,9 @@ fetch_snapshot() {
 }
 
 fetch_all() {
-    fetch_snapshot "$LIBKRUN_REPO" "$SRC/libkrun"
+    fetch_snapshot "$LIBKRUN_REPO" "$SRC/libkrun" "$LIBKRUN_REF"
     if [ "$DO_FW" -eq 1 ]; then
-        fetch_snapshot "$LIBKRUNFW_REPO" "$SRC/libkrunfw"
+        fetch_snapshot "$LIBKRUNFW_REPO" "$SRC/libkrunfw" "$LIBKRUNFW_REF"
     fi
 }
 
@@ -281,6 +282,7 @@ ensure_libclang() {
         lc="$(ls -1 /usr/bin/llvm-config-[0-9]* 2>/dev/null | sort -V | tail -1 || true)"
         [ -n "$lc" ] && export LLVM_CONFIG_PATH="$lc"
     fi
+    return 0
 }
 
 # ---------------------------------------------------------------- builds
@@ -315,8 +317,10 @@ system_install() {
 verify() {
     log "Verifying artifacts are x86-64 baseline safe"
     local f props rc=0
+    local libdir="$OUT/lib/x86_64-linux-gnu"
+    [ -d "$OUT/lib64" ] && libdir="$OUT/lib64"
 
-    for f in "$OUT"/lib64/libkrun.so.* "$OUT"/lib64/libkrun_init.so.* \
+    for f in "$libdir"/libkrun.so.* "$libdir"/libkrun_init.so.* \
              "$OUT"/lib/x86_64-linux-gnu/libkrunfw.so.*; do
         [ -e "$f" ] || continue
         props="$(readelf -n "$f" 2>/dev/null | grep -i 'ISA needed' || true)"
@@ -327,7 +331,7 @@ verify() {
     done
 
     local nsyms
-    nsyms="$(nm -D "$OUT/lib64/libkrun.so.2.0.0" 2>/dev/null | grep -c ' T krun_' || true)"
+    nsyms="$(nm -D "$libdir/libkrun.so.2.0.0" 2>/dev/null | grep -c ' T krun_' || true)"
     if [ "${nsyms:-0}" -gt 0 ]; then
         ok "libkrun exports $nsyms krun_* symbols (2.0 C API present)"
     else
@@ -357,8 +361,8 @@ summary() {
         | sort | sed 's/^/    /' || true
     echo
     echo "  Use at runtime:"
-    echo "    export LD_LIBRARY_PATH=\"$OUT/lib64:$OUT/lib/x86_64-linux-gnu:\$LD_LIBRARY_PATH\""
-    echo "    export PKG_CONFIG_PATH=\"$OUT/lib64/pkgconfig:\$PKG_CONFIG_PATH\""
+    echo "    export LD_LIBRARY_PATH=\"$OUT/lib/x86_64-linux-gnu:\$LD_LIBRARY_PATH\""
+    echo "    export PKG_CONFIG_PATH=\"$OUT/lib/x86_64-linux-gnu/pkgconfig:\$PKG_CONFIG_PATH\""
     echo
     echo "  Note: this builds the libkrun 2.0 API (builder-style"
     echo "  krun_vmm_builder_*). FFI is always enabled, so the exported C API"
